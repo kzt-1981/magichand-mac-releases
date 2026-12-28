@@ -1,0 +1,95 @@
+name: Windows client upgrade
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  windows-upgrade:
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'v49.0.0'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - name: Start 44.0.0, install the signed delta and restart twice
+        shell: python
+        run: |
+          import contextlib, hashlib, json, os, shutil, subprocess, time, urllib.request, zipfile
+          from pathlib import Path
+          repo = "kzt-1981/magichand-mac-releases"
+          assert os.name == "nt" and __debug__
+          work = Path(os.environ["RUNNER_TEMP"]) / "mh-test"
+          work.mkdir()
+          env = os.environ.copy()
+          env["LOCALAPPDATA"] = str(work / "local")
+          archive = work / "old.zip"
+          url = "https://github.com/" + repo + "/releases/download/v44.0.0/MagicHand-Windows-x64-44.0.0.zip"
+          subprocess.run(["curl.exe", "-fsSL", "--retry", "3", "-o", str(archive), url], check=True)
+          with archive.open("rb") as f:
+              assert hashlib.sha256(f.read()).hexdigest() == "784359082c58eeb8192f8563eebd7b8e24b7ea1d87f6ee453b0ed3167fce86fc"
+          with zipfile.ZipFile(archive) as z:
+              z.extractall(work)
+          entry = work / "MagicHand-44.0.0"
+          exe = entry / "python" / "python.exe"
+          args = [str(exe), "-I", "-S", "-B", "-X", "utf8", "-u", str(entry/"client"/"windows_start.py")]
+          subprocess.run(args+["--check"], env=env, cwd=entry, check=True, timeout=150)
+          origin = "http://127.0.0.1:8467"
+          local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          def read(path):
+              assert path in ("identity", "state")
+              with local.open(origin+"/"+path,timeout=20) as f:
+                  return json.load(f)
+          def update(op, **extra):
+              assert op in ("careUpdateCheck", "careUpdateStart", "careUpdateProgress")
+              body = json.dumps(dict(op=op,repo=repo,**extra)).encode()
+              req = urllib.request.Request(origin+"/local/update", data=body,
+                  headers={"X-MSS":"demo","Content-Type":"application/json","Origin":origin})
+              with local.open(req,timeout=160) as f:
+                  return json.load(f)["result"]
+          @contextlib.contextmanager
+          def launch(expected):
+              launcher = next(entry.glob("打开本地工作台.cmd"))
+              proc = subprocess.Popen(["cmd.exe","/d","/c",launcher.name],cwd=entry,env=env,stdin=subprocess.DEVNULL)
+              try:
+                  for _ in range(150):
+                      if proc.poll() is not None:
+                          raise RuntimeError("Launcher exited early")
+                      try:
+                          ident = read("identity")
+                          break
+                      except OSError:
+                          time.sleep(1)
+                  else:
+                      raise TimeoutError("No response from local workspace")
+                  assert ident["name"] == "mss-customer-v1" and ident["version"] == expected
+                  state = read("state")
+                  assert not state["wbBindings"] and not state["bindings"] and not state["lotmiView"]["bindings"]
+                  print("Native Windows startup",expected,flush=True)
+                  yield ident["workspace"],state
+              finally:
+                  if proc.poll() is None:
+                      subprocess.run(["taskkill","/PID",str(proc.pid),"/T","/F"],check=True)
+                  time.sleep(2)
+          with launch("44.0.0") as (original,state):
+              for _ in range(8):
+                  offer = update("careUpdateCheck")
+                  if offer["version"] == "49.0.0":
+                      break
+                  time.sleep(12)
+              assert offer["new"] and offer["version"] == "49.0.0" and offer["delta"]
+              update("careUpdateStart",version="49.0.0")
+              for _ in range(180):
+                  job=update("careUpdateProgress")
+                  if job["status"] != "running":
+                      break
+                  time.sleep(1)
+              assert job["status"]=="done" and job["percent"]==100 and job["mode"]=="delta",job["status"]
+              print("Signed Windows delta installed",offer["size"],flush=True)
+          for _ in range(2):
+              with launch("49.0.0") as (workspace,state):
+                  assert workspace == original and "homeSales" in state
+                  assert not update("careUpdateCheck")["new"]
+          print("PASS native Windows x64 upgrade 44.0.0 to 49.0.0")
