@@ -75,12 +75,12 @@ jobs:
                       stopped = subprocess.run(["taskkill","/PID",str(proc.pid),"/T","/F"],capture_output=True)
                       proc.wait(timeout=20)
                       assert stopped.returncode in (0,128),stopped.returncode
-                  import socket
-                  for _ in range(20):
-                      try:
-                          with socket.create_connection(("127.0.0.1",8467),timeout=1):
-                              pass
-                      except ConnectionRefusedError:
+                  # Ask Windows about listeners directly; closed ports can time out on a connect probe.
+                  probe = "[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object { $_.Port }"
+                  for _ in range(10):
+                      ports = subprocess.check_output(["powershell.exe","-NoProfile","-NonInteractive","-Command",probe]).split()
+                      assert ports and all(p.isdigit() for p in ports)
+                      if b"8467" not in ports:
                           break
                       time.sleep(1)
                   else:
