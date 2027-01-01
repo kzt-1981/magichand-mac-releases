@@ -8,13 +8,13 @@ permissions: {}
 
 jobs:
   windows-upgrade:
-    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'v58.0.0'
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'v58.0.1'
     runs-on: windows-2022
     timeout-minutes: 15
     env:
       PYTHONUTF8: '1'
     steps:
-      - name: Start 54.0.0, install the signed delta and restart twice
+      - name: Start 58.0.0, install the signed delta and restart twice
         shell: python
         run: |
           import contextlib, hashlib, json, os, shutil, subprocess, time, urllib.request, zipfile
@@ -26,13 +26,14 @@ jobs:
           env = os.environ.copy()
           env["LOCALAPPDATA"] = str(work / "local")
           archive = work / "old.zip"
-          url = "https://github.com/" + repo + "/releases/download/v54.0.0/MagicHand-Windows-x64-54.0.0.zip"
+          url = "https://github.com/" + repo + "/releases/download/v58.0.0/MagicHand-Windows-x64-58.0.0.zip"
           subprocess.run(["curl.exe", "-fsSL", "--retry", "3", "-o", str(archive), url], check=True)
+          assert archive.stat().st_size == 196020171
           with archive.open("rb") as f:
-              assert hashlib.sha256(f.read()).hexdigest() == "24d009931184094573f4ade3d5e56afe8f382edf91ad9ed31b03c1bccaee0c3f"
+              assert hashlib.sha256(f.read()).hexdigest() == "0fe1fd9da4da5ee2b0b29cf016c7f2547a6db563ec31fc8341b5b7f079c0bf31"
           with zipfile.ZipFile(archive) as z:
               z.extractall(work)
-          entry = work / "MagicHand-54.0.0"
+          entry = work / "MagicHand-58.0.0"
           exe = entry / "python" / "python.exe"
           args = [str(exe), "-I", "-S", "-B", "-X", "utf8", "-u", str(entry/"client"/"windows_start.py")]
           subprocess.run(args+["--check"], env=env, cwd=entry, check=True, timeout=150)
@@ -85,15 +86,15 @@ jobs:
                       time.sleep(1)
                   else:
                       raise RuntimeError("Workspace port still occupied after shutdown")
-          with launch("54.0.0") as (original,state):
+          with launch("58.0.0") as (original,state):
               for _ in range(8):
                   offer = update("careUpdateCheck")
-                  if offer["version"] == "58.0.0":
+                  if offer["version"] == "58.0.1":
                       break
                   time.sleep(12)
-              assert offer["new"] and offer["version"] == "58.0.0" and offer["delta"]
-              assert any("印花裂变" in note for note in offer["notes"])
-              update("careUpdateStart",version="58.0.0")
+              assert offer["new"] and offer["version"] == "58.0.1" and offer["delta"]
+              assert all(term in "".join(offer["notes"]) for term in ("增量", "完整包"))
+              update("careUpdateStart",version="58.0.1")
               for _ in range(180):
                   job=update("careUpdateProgress")
                   if job["status"] != "running":
@@ -102,11 +103,47 @@ jobs:
               assert job["status"]=="done" and job["percent"]==100 and job["mode"]=="delta",job["status"]
               print("Signed Windows delta installed",offer["size"],flush=True)
           for _ in range(2):
-              with launch("58.0.0") as (workspace,state):
+              with launch("58.0.1") as (workspace,state):
                   assert workspace == original and "homeSales" in state
                   assert state["account"]["role"] == "admin" and "teamDefaults" in state
                   assert state["templatePack"]["format"] == "mss-template-1"
                   assert isinstance(state["pictureProfiles"]["items"], list)
                   latest = update("careUpdateCheck")
-                  assert not latest["new"] and latest["version"] == "58.0.0"
-          print("PASS native Windows x64 upgrade 54.0.0 to 58.0.0")
+                  assert not latest["new"] and latest["version"] == "58.0.1"
+
+          # Exercise a simulated future offer offline, using only a copy of the newly installed program.
+          installed = Path(env["LOCALAPPDATA"]) / "MagicHand Releases" / "58.0.1"
+          probe = """
+          import shutil, sys
+          from pathlib import Path
+          root = Path.cwd()
+          sys.path[:0] = [str(root / "client"), str(root), str(root / "组件")]
+          import client_updates as updates
+          assert __debug__ and updates.WINDOWS and updates.release.VERSION == "58.0.1"
+          updater = updates.Updates()
+          assert updater.source == root
+          updater.source = shutil.copytree(root, Path(sys.argv[1]))
+          delta = dict(bases=["58.0.1"], size=10, sha256="1"*64)
+          info = dict(version="58.0.2", size=100, sha256="2"*64, seal="3"*64, notes=[], delta=delta)
+          updater.offer = (updates.DEFAULT_REPO, b"", info)
+          def no_download(*args, **kwargs):
+              raise AssertionError("Unexpected download during offline preflight")
+          updates.transfer.download = no_download
+          assert updater.describe()["delta"]
+          component = updater.source / "组件" / "PIL" / "Image.py"
+          component.rename(component.with_suffix(".missing"))
+          try:
+              updater.prepare(updates.DEFAULT_REPO, info["version"])
+          except ValueError as exc:
+              assert str(exc) == updates.INCOMPLETE_BASE
+          else:
+              raise AssertionError("Delta accepted after removing a component")
+          offer = updater.describe()
+          assert not offer["delta"] and offer["deltaReason"] == updates.INCOMPLETE_BASE
+          assert offer["size"] == offer["fullSize"] == info["size"]
+          print("PASS offline preflight with a simulated next update: missing component requires manual full update")
+          """
+          subprocess.run([str(installed / "python" / "python.exe"), "-I", "-S", "-B", "-X", "utf8", "-c", probe,
+                          str(work / "partial")], env=dict(env, LOCALAPPDATA=str(work / "probe")), cwd=installed,
+                         check=True, timeout=150)
+          print("PASS native Windows x64 upgrade 58.0.0 to 58.0.1")
