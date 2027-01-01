@@ -8,13 +8,13 @@ permissions: {}
 
 jobs:
   windows-upgrade:
-    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'v54.0.0'
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'v58.0.0'
     runs-on: windows-2022
     timeout-minutes: 15
     env:
       PYTHONUTF8: '1'
     steps:
-      - name: Start 50.0.0, install the signed delta and restart twice
+      - name: Start 54.0.0, install the signed delta and restart twice
         shell: python
         run: |
           import contextlib, hashlib, json, os, shutil, subprocess, time, urllib.request, zipfile
@@ -26,13 +26,13 @@ jobs:
           env = os.environ.copy()
           env["LOCALAPPDATA"] = str(work / "local")
           archive = work / "old.zip"
-          url = "https://github.com/" + repo + "/releases/download/v50.0.0/MagicHand-Windows-x64-50.0.0.zip"
+          url = "https://github.com/" + repo + "/releases/download/v54.0.0/MagicHand-Windows-x64-54.0.0.zip"
           subprocess.run(["curl.exe", "-fsSL", "--retry", "3", "-o", str(archive), url], check=True)
           with archive.open("rb") as f:
-              assert hashlib.sha256(f.read()).hexdigest() == "488022c67ee71762e4502cfb6d7929a3c79c2ddc1f112846bc5b7ec5c865246c"
+              assert hashlib.sha256(f.read()).hexdigest() == "24d009931184094573f4ade3d5e56afe8f382edf91ad9ed31b03c1bccaee0c3f"
           with zipfile.ZipFile(archive) as z:
               z.extractall(work)
-          entry = work / "MagicHand-50.0.0"
+          entry = work / "MagicHand-54.0.0"
           exe = entry / "python" / "python.exe"
           args = [str(exe), "-I", "-S", "-B", "-X", "utf8", "-u", str(entry/"client"/"windows_start.py")]
           subprocess.run(args+["--check"], env=env, cwd=entry, check=True, timeout=150)
@@ -85,15 +85,15 @@ jobs:
                       time.sleep(1)
                   else:
                       raise RuntimeError("Workspace port still occupied after shutdown")
-          with launch("50.0.0") as (original,state):
+          with launch("54.0.0") as (original,state):
               for _ in range(8):
                   offer = update("careUpdateCheck")
-                  if offer["version"] == "54.0.0":
+                  if offer["version"] == "58.0.0":
                       break
                   time.sleep(12)
-              assert offer["new"] and offer["version"] == "54.0.0" and offer["delta"]
-              assert any("RUB" in note and "CNY" in note for note in offer["notes"])
-              update("careUpdateStart",version="54.0.0")
+              assert offer["new"] and offer["version"] == "58.0.0" and offer["delta"]
+              assert any("印花裂变" in note for note in offer["notes"])
+              update("careUpdateStart",version="58.0.0")
               for _ in range(180):
                   job=update("careUpdateProgress")
                   if job["status"] != "running":
@@ -102,9 +102,11 @@ jobs:
               assert job["status"]=="done" and job["percent"]==100 and job["mode"]=="delta",job["status"]
               print("Signed Windows delta installed",offer["size"],flush=True)
           for _ in range(2):
-              with launch("54.0.0") as (workspace,state):
+              with launch("58.0.0") as (workspace,state):
                   assert workspace == original and "homeSales" in state
                   assert state["account"]["role"] == "admin" and "teamDefaults" in state
                   assert state["templatePack"]["format"] == "mss-template-1"
-                  assert not update("careUpdateCheck")["new"]
-          print("PASS native Windows x64 upgrade 50.0.0 to 54.0.0")
+                  assert isinstance(state["pictureProfiles"]["items"], list)
+                  latest = update("careUpdateCheck")
+                  assert not latest["new"] and latest["version"] == "58.0.0"
+          print("PASS native Windows x64 upgrade 54.0.0 to 58.0.0")
