@@ -8,13 +8,13 @@ permissions: {}
 
 jobs:
   windows-upgrade:
-    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'v58.0.1'
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'v59.0.0'
     runs-on: windows-2022
     timeout-minutes: 15
     env:
       PYTHONUTF8: '1'
     steps:
-      - name: Start 58.0.0, install the signed delta and restart twice
+      - name: Start 58.0.1, install the signed delta and restart twice
         shell: python
         run: |
           import contextlib, hashlib, json, os, shutil, subprocess, time, urllib.request, zipfile
@@ -25,15 +25,16 @@ jobs:
           work.mkdir()
           env = os.environ.copy()
           env["LOCALAPPDATA"] = str(work / "local")
+          data = Path(env["LOCALAPPDATA"]) / "MagicHand Local"
           archive = work / "old.zip"
-          url = "https://github.com/" + repo + "/releases/download/v58.0.0/MagicHand-Windows-x64-58.0.0.zip"
+          url = "https://github.com/" + repo + "/releases/download/v58.0.1/MagicHand-Windows-x64-58.0.1.zip"
           subprocess.run(["curl.exe", "-fsSL", "--retry", "3", "-o", str(archive), url], check=True)
-          assert archive.stat().st_size == 196020171
+          assert archive.stat().st_size == 196022128
           with archive.open("rb") as f:
-              assert hashlib.sha256(f.read()).hexdigest() == "0fe1fd9da4da5ee2b0b29cf016c7f2547a6db563ec31fc8341b5b7f079c0bf31"
+              assert hashlib.sha256(f.read()).hexdigest() == "f687ea54165b8c6fe93a82150c1d95e4e410cb69a9a018365b4edfe1e3f66786"
           with zipfile.ZipFile(archive) as z:
               z.extractall(work)
-          entry = work / "MagicHand-58.0.0"
+          entry = work / "MagicHand-58.0.1"
           exe = entry / "python" / "python.exe"
           args = [str(exe), "-I", "-S", "-B", "-X", "utf8", "-u", str(entry/"client"/"windows_start.py")]
           subprocess.run(args+["--check"], env=env, cwd=entry, check=True, timeout=150)
@@ -43,13 +44,16 @@ jobs:
               assert path in ("identity", "state")
               with local.open(origin+"/"+path,timeout=20) as f:
                   return json.load(f)
-          def update(op, **extra):
-              assert op in ("careUpdateCheck", "careUpdateStart", "careUpdateProgress")
-              body = json.dumps(dict(op=op,repo=repo,**extra)).encode()
-              req = urllib.request.Request(origin+"/local/update", data=body,
+          def post(op, **extra):
+              assert op in ("defaults", "careUpdateCheck", "careUpdateStart", "careUpdateProgress")
+              path = "/local" if op == "defaults" else "/local/update"
+              body = json.dumps(dict(op=op,**extra)).encode()
+              req = urllib.request.Request(origin+path, data=body,
                   headers={"X-MSS":"demo","X-MSS-Account":"local-owner","Content-Type":"application/json","Origin":origin})
               with local.open(req,timeout=160) as f:
                   return json.load(f)["result"]
+          def update(op, **extra):
+              return post(op, repo=repo, **extra)
           @contextlib.contextmanager
           def launch(expected):
               launcher = next(entry.glob("打开本地工作台.cmd"))
@@ -66,6 +70,8 @@ jobs:
                   else:
                       raise TimeoutError("No response from local workspace")
                   assert ident["name"] == "mss-customer-v1" and ident["version"] == expected
+                  info = data.stat()
+                  assert ident["workspace"] == f"{info.st_dev}-{info.st_ino}"
                   state = read("state")
                   assert not state["wbBindings"] and not state["bindings"] and not state["lotmiView"]["bindings"]
                   print("Native Windows startup",expected,flush=True)
@@ -86,15 +92,17 @@ jobs:
                       time.sleep(1)
                   else:
                       raise RuntimeError("Workspace port still occupied after shutdown")
-          with launch("58.0.0") as (original,state):
+          with launch("58.0.1") as (original,state):
+              post("defaults", price=191, currency="CNY", qty=17)
+              assert read("state")["price"] == 191
               for _ in range(8):
                   offer = update("careUpdateCheck")
-                  if offer["version"] == "58.0.1":
+                  if offer["version"] == "59.0.0":
                       break
                   time.sleep(12)
-              assert offer["new"] and offer["version"] == "58.0.1" and offer["delta"]
-              assert all(term in "".join(offer["notes"]) for term in ("增量", "完整包"))
-              update("careUpdateStart",version="58.0.1")
+              assert offer["new"] and offer["version"] == "59.0.0" and offer["delta"]
+              assert all(term in "".join(offer["notes"]) for term in ("批量", "裂变"))
+              update("careUpdateStart",version="59.0.0")
               for _ in range(180):
                   job=update("careUpdateProgress")
                   if job["status"] != "running":
@@ -102,29 +110,38 @@ jobs:
                   time.sleep(1)
               assert job["status"]=="done" and job["percent"]==100 and job["mode"]=="delta",job["status"]
               print("Signed Windows delta installed",offer["size"],flush=True)
+          backup = None
           for _ in range(2):
-              with launch("58.0.1") as (workspace,state):
+              with launch("59.0.0") as (workspace,state):
                   assert workspace == original and "homeSales" in state
                   assert state["account"]["role"] == "admin" and "teamDefaults" in state
                   assert state["templatePack"]["format"] == "mss-template-1"
                   assert isinstance(state["pictureProfiles"]["items"], list)
+                  assert state["price"] == 191 and state["qty"] == 17
+                  meta = json.loads((data / "本机维护" / "版本.json").read_bytes())
+                  assert meta["previous"] == "58.0.1" and meta["version"] == "59.0.0"
+                  assert meta["backup"] and backup in (None, meta["backup"])
+                  backup = meta["backup"]
+                  with zipfile.ZipFile(data / "本机维护" / "备份" / (backup + ".zip")) as saved:
+                      assert json.loads(saved.read("state.json"))["price"] == 191
                   latest = update("careUpdateCheck")
-                  assert not latest["new"] and latest["version"] == "58.0.1"
+                  assert not latest["new"] and latest["version"] == "59.0.0"
+          print("PASS saved test settings and a single upgrade backup across both restarts")
 
           # Exercise a simulated future offer offline, using only a copy of the newly installed program.
-          installed = Path(env["LOCALAPPDATA"]) / "MagicHand Releases" / "58.0.1"
+          installed = Path(env["LOCALAPPDATA"]) / "MagicHand Releases" / "59.0.0"
           probe = """
           import shutil, sys
           from pathlib import Path
           root = Path.cwd()
           sys.path[:0] = [str(root / "client"), str(root), str(root / "组件")]
           import client_updates as updates
-          assert __debug__ and updates.WINDOWS and updates.release.VERSION == "58.0.1"
+          assert __debug__ and updates.WINDOWS and updates.release.VERSION == "59.0.0"
           updater = updates.Updates()
           assert updater.source == root
           updater.source = shutil.copytree(root, Path(sys.argv[1]))
-          delta = dict(bases=["58.0.1"], size=10, sha256="1"*64)
-          info = dict(version="58.0.2", size=100, sha256="2"*64, seal="3"*64, notes=[], delta=delta)
+          delta = dict(bases=["59.0.0"], size=10, sha256="1"*64)
+          info = dict(version="59.0.1", size=100, sha256="2"*64, seal="3"*64, notes=[], delta=delta)
           updater.offer = (updates.DEFAULT_REPO, b"", info)
           def no_download(*args, **kwargs):
               raise AssertionError("Unexpected download during offline preflight")
@@ -142,8 +159,47 @@ jobs:
           assert not offer["delta"] and offer["deltaReason"] == updates.INCOMPLETE_BASE
           assert offer["size"] == offer["fullSize"] == info["size"]
           print("PASS offline preflight with a simulated next update: missing component requires manual full update")
+
+          # Exercise only the quote and local image processing, with synthetic art and no network.
+          import socket, tempfile, threading
+          from types import SimpleNamespace
+          socket.socket.connect = socket.getaddrinfo = no_download
+          from PIL import Image
+          import variation_images as images, variations
+          colors = ["red", "green", "blue", "purple", "orange", "teal"]
+          originals = [Image.new("RGB", (80, 40), c) for c in colors]
+          with tempfile.TemporaryDirectory() as scratch:
+              base = Path(scratch)
+              for image, name in zip(originals, colors):
+                  image.save(base / (name + ".png"))
+              studio = SimpleNamespace(base=base, lock=threading.RLock(), state={"art":[]},
+                                       path=lambda key: base / (key + ".png"), find=lambda kind, key: {"name":key})
+              api = dict(mode="apib", url=variations.image_settings.APIB, model="gpt-image-2.6-flare", size="1024x1024")
+              changes = ["draw " + c for c in colors]
+              plan = variations.plan(studio, dict(mode="batch", ids=colors, changes=changes, count=1, api=api))
+              assert plan["model"] == "gpt-image-2.5-flare" and plan["quality"] == "low" and plan["requestCount"] == 2
+              assert [r["groupSize"] for r in plan["items"]] == [4,4,4,4,2,2]
+              for i, row in enumerate(plan["items"]):
+                  assert (row["group"], row["slot"]) == divmod(i,4)
+                  assert (row["source"], row["change"]) == (colors[i], changes[i])
+          for group in (originals[:4], originals[4:], originals[:1]):
+              sheet = images.compose(group)
+              if len(group) == 2:
+                  assert sheet.crop((0,512,1024,1024)).getextrema() == ((255,255),)*4
+              for i, original in enumerate(group):
+                  tile = images.cut(sheet, i, len(group))
+                  side = 1024 if len(group) == 1 else 512
+                  assert tile.size == (side,side)
+                  assert tile.getpixel((side//2,side//2))[:3] == original.getpixel((0,0))
+          tile = images.cut(images.compose(originals[:4]), 0, 4)
+          with tempfile.TemporaryDirectory() as empty:
+              shelf = SimpleNamespace(runner=images.local_models.Runner(lambda name: Path(empty) / name))
+              result, warning = images.finish(tile, shelf=shelf)
+          assert result.mode == "RGBA" and result.size == (2048,2048) and "保真放大" in warning
+          assert result.getpixel((0,0))[3] == 0 and result.getpixel((1024,1024)) == (255,0,0,255)
+          print("PASS offline batch quote, layout, cut, transparent background and 2048px fallback enlargement")
           """
           subprocess.run([str(installed / "python" / "python.exe"), "-I", "-S", "-B", "-X", "utf8", "-c", probe,
                           str(work / "partial")], env=dict(env, LOCALAPPDATA=str(work / "probe")), cwd=installed,
                          check=True, timeout=150)
-          print("PASS native Windows x64 upgrade 58.0.0 to 58.0.1")
+          print("PASS native Windows x64 upgrade 58.0.1 to 59.0.0")
